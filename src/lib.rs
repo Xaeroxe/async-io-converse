@@ -91,8 +91,12 @@ struct ReplySender<T> {
 pub enum Error {
     /// Error from `std::io`
     Io(io::Error),
-    /// Error from the `bincode` crate
-    Bincode(bincode::Error),
+    /// Error from the `postbag` crate
+    Postbag(postbag::Error),
+    /// A received message was successfully deserialized, but did not consume all of the message's bytes.
+    TrailingBytes {
+        trailing_bytes: usize,
+    },
     /// A message was received that exceeded the configured length limit
     ReceivedMessageTooLarge,
     /// A message was sent that exceeded the configured length limit
@@ -120,7 +124,10 @@ impl From<async_io_typed::Error> for Error {
     fn from(e: async_io_typed::Error) -> Self {
         match e {
             async_io_typed::Error::Io(e) => Error::Io(e),
-            async_io_typed::Error::Bincode(e) => Error::Bincode(e),
+            async_io_typed::Error::Postbag(e) => Error::Postbag(e),
+            async_io_typed::Error::TrailingBytes { trailing_bytes } => {
+                Error::TrailingBytes { trailing_bytes }
+            }
             async_io_typed::Error::ReceivedMessageTooLarge => Error::ReceivedMessageTooLarge,
             async_io_typed::Error::SentMessageTooLarge => Error::SentMessageTooLarge,
             async_io_typed::Error::ChecksumMismatch {
