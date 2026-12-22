@@ -403,24 +403,25 @@ impl<
         timeout: Duration,
         message: TWrite,
     ) -> Result<impl Future<Output = Result<TRead, Error>>, Error> {
+        let conversation_id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
         let (reply_sender, reply_receiver) = oneshot::channel();
         let read_half_dropped = self
             .reply_data_sender
             .send(ReplySender {
                 reply_sender: Some(reply_sender),
-                conversation_id: self.next_id,
+                conversation_id,
             })
             .is_err();
         SinkExt::send(
             &mut *self.raw.lock().await,
             InternalMessage {
                 user_message: message,
-                conversation_id: self.next_id,
+                conversation_id,
                 is_reply: false,
             },
         )
         .await?;
-        self.next_id = self.next_id.wrapping_add(1);
         Ok(async move {
             if read_half_dropped {
                 return Err(Error::ReadHalfDropped);
