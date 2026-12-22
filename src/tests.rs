@@ -57,7 +57,7 @@ impl AsyncRead for BasicChannelReceiver {
     ) -> Poll<futures_io::Result<usize>> {
         let mut len_written = 0;
         loop {
-            if self.last_received.len() > 0 {
+            if !self.last_received.is_empty() {
                 let copy_len = self.last_received.len().min(buf.len() - len_written);
                 buf[len_written..(len_written + copy_len)]
                     .copy_from_slice(&self.last_received[..copy_len]);
