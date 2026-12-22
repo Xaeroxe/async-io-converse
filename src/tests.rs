@@ -388,3 +388,42 @@ async fn asymmetric_types() {
         ServerResponse::Greeting("Hello, Kenobi!".to_string())
     );
 }
+
+#[tokio::test]
+async fn ask_fails_fast_when_stream_ends_while_reading_manually() {
+    let (server_write, client_read) = basic_channel();
+    let (client_write, server_read) = basic_channel();
+    let DuplexConnection {
+        read: mut server_read,
+        write: mut server_write,
+    } = new_duplex_connection::<TestMessage, TestMessage, _, _>(
+        ChecksumEnabled::Yes,
+        server_read,
+        server_write,
+    );
+    let DuplexConnection {
+        read: mut client_read,
+        write: client_write,
+    } = new_duplex_connection::<TestMessage, TestMessage, _, _>(
+        ChecksumEnabled::Yes,
+        client_read,
+        client_write,
+    );
+    let timeout = Duration::from_secs(3);
+    let reply = server_write
+        .send_timeout(timeout, TestMessage::HelloThere)
+        .await
+        .unwrap();
+    // The client receives the message but never replies, then ends its write stream.
+    let _message = client_read.next().await.unwrap().unwrap();
+    client_write.close().await.unwrap();
+    // The server reads its own stream to the end, but keeps the reader alive afterwards.
+    tokio::spawn(async move {
+        while server_read.next().await.is_some() {}
+        tokio::time::sleep(timeout * 2).await;
+        drop(server_read);
+    });
+    let start = Instant::now();
+    assert!(matches!(reply.await, Err(Error::ReadHalfDropped)));
+    assert!(start.elapsed() < timeout);
+}

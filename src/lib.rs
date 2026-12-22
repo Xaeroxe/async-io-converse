@@ -326,7 +326,12 @@ impl<
                         continue;
                     }
                 }
-                None => return Poll::Ready(None),
+                None => {
+                    reply_data_receiver.close();
+                    while reply_data_receiver.try_recv().is_ok() {}
+                    pending_reply.clear();
+                    return Poll::Ready(None);
+                }
             }
         }
     }
@@ -365,6 +370,12 @@ impl<
     /// needs to grow.
     pub async fn optimize_memory_usage(&mut self) {
         self.raw.lock().await.optimize_memory_usage()
+    }
+
+    /// Closes the inner sender, flushing any outstanding messages and cleanly ending the stream. You must call
+    /// and `.await` this before dropping the `AsyncWriteConverse`.
+    pub async fn close(&self) -> Result<(), Error> {
+        self.raw.lock().await.close().await.map_err(Into::into)
     }
 }
 
