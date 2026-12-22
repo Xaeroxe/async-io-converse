@@ -164,10 +164,18 @@ pub enum TestMessage {
 async fn basic_dialogue() {
     let (server_write, client_read) = basic_channel();
     let (client_write, server_read) = basic_channel();
-    let (server_read, mut server_write) =
-        new_duplex_connection(ChecksumEnabled::Yes, server_read, server_write);
-    let (mut client_read, _client_write) =
-        new_duplex_connection(ChecksumEnabled::Yes, client_read, client_write);
+    let DuplexConnection {
+        read: server_read,
+        write: mut server_write,
+    } = new_duplex_connection::<TestMessage, TestMessage, _, _>(
+        ChecksumEnabled::Yes,
+        server_read,
+        server_write,
+    );
+    let DuplexConnection {
+        read: mut client_read,
+        write: _client_write,
+    } = new_duplex_connection(ChecksumEnabled::Yes, client_read, client_write);
     tokio::spawn(server_read.drive_forever());
     tokio::spawn(async move {
         while let Some(message) = client_read.next().await {
@@ -205,10 +213,14 @@ async fn flurry_of_communication() {
         tokio::spawn(async move {
             let (server_write, client_read) = basic_channel();
             let (client_write, server_read) = basic_channel();
-            let (mut server_read, mut server_write) =
-                new_duplex_connection(ChecksumEnabled::Yes, server_read, server_write);
-            let (mut client_read, mut client_write) =
-                new_duplex_connection(ChecksumEnabled::Yes, client_read, client_write);
+            let DuplexConnection {
+                read: mut server_read,
+                write: mut server_write,
+            } = new_duplex_connection(ChecksumEnabled::Yes, server_read, server_write);
+            let DuplexConnection {
+                read: mut client_read,
+                write: mut client_write,
+            } = new_duplex_connection(ChecksumEnabled::Yes, client_read, client_write);
             tokio::spawn(async move {
                 while let Some(message) = client_read.next().await {
                     let mut received_message = message.unwrap();
@@ -274,10 +286,18 @@ async fn flurry_of_communication() {
 async fn timeout_check() {
     let (server_write, client_read) = basic_channel();
     let (client_write, server_read) = basic_channel();
-    let (server_read, mut server_write) =
-        new_duplex_connection(ChecksumEnabled::Yes, server_read, server_write);
-    let (mut client_read, _client_write) =
-        new_duplex_connection(ChecksumEnabled::Yes, client_read, client_write);
+    let DuplexConnection {
+        read: server_read,
+        write: mut server_write,
+    } = new_duplex_connection::<TestMessage, TestMessage, _, _>(
+        ChecksumEnabled::Yes,
+        server_read,
+        server_write,
+    );
+    let DuplexConnection {
+        read: mut client_read,
+        write: _client_write,
+    } = new_duplex_connection(ChecksumEnabled::Yes, client_read, client_write);
     tokio::spawn(server_read.drive_forever());
     tokio::spawn(async move {
         while let Some(message) = client_read.next().await {
@@ -311,4 +331,60 @@ async fn timeout_check() {
             .await,
         Ok(TestMessage::GeneralKenobiYouAreABoldOne)
     ));
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum ClientRequest {
+    Add(u32, u32),
+    Greet(String),
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum ServerResponse {
+    Sum(u32),
+    Greeting(String),
+}
+
+#[tokio::test]
+async fn asymmetric_types() {
+    let (server_write, client_read) = basic_channel();
+    let (client_write, server_read) = basic_channel();
+    let DuplexConnection {
+        read: mut server_read,
+        write: _server_write,
+    } = new_duplex_connection::<ClientRequest, ServerResponse, _, _>(
+        ChecksumEnabled::Yes,
+        server_read,
+        server_write,
+    );
+    let DuplexConnection {
+        read: client_read,
+        write: mut client_write,
+    } = new_duplex_connection::<ServerResponse, ClientRequest, _, _>(
+        ChecksumEnabled::Yes,
+        client_read,
+        client_write,
+    );
+    tokio::spawn(client_read.drive_forever());
+    tokio::spawn(async move {
+        while let Some(message) = server_read.next().await {
+            let mut received_message = message.unwrap();
+            let reply = match received_message.take_message() {
+                ClientRequest::Add(a, b) => ServerResponse::Sum(a + b),
+                ClientRequest::Greet(name) => ServerResponse::Greeting(format!("Hello, {name}!")),
+            };
+            received_message.reply(reply).await.unwrap();
+        }
+    });
+    assert_eq!(
+        client_write.ask(ClientRequest::Add(2, 3)).await.unwrap(),
+        ServerResponse::Sum(5)
+    );
+    assert_eq!(
+        client_write
+            .ask(ClientRequest::Greet("Kenobi".to_string()))
+            .await
+            .unwrap(),
+        ServerResponse::Greeting("Hello, Kenobi!".to_string())
+    );
 }

@@ -25,30 +25,41 @@ struct InternalMessage<T> {
 }
 
 /// A message received from the connected peer, which you may choose to reply to.
-pub struct ReceivedMessage<W: AsyncWrite + Unpin, T: Serialize + DeserializeOwned + Unpin> {
-    message: Option<T>,
+///
+/// `TRead` is the type of the received message, `TWrite` is the type of the reply.
+pub struct ReceivedMessage<
+    W: AsyncWrite + Unpin,
+    TRead: Serialize + DeserializeOwned + Unpin,
+    TWrite: Serialize + DeserializeOwned + Unpin,
+> {
+    message: Option<TRead>,
     conversation_id: u64,
-    raw_write: Arc<Mutex<AsyncWriteTyped<W, InternalMessage<T>>>>,
+    raw_write: Arc<Mutex<AsyncWriteTyped<W, InternalMessage<TWrite>>>>,
 }
 
-impl<W: AsyncWrite + Unpin, T: Serialize + DeserializeOwned + Unpin> ReceivedMessage<W, T> {
+impl<
+        W: AsyncWrite + Unpin,
+        TRead: Serialize + DeserializeOwned + Unpin,
+        TWrite: Serialize + DeserializeOwned + Unpin,
+    > ReceivedMessage<W, TRead, TWrite>
+{
     /// Peeks at the message, panicking if the message had already been taken prior.
-    pub fn message(&self) -> &T {
+    pub fn message(&self) -> &TRead {
         self.message_opt().expect("message already taken")
     }
 
     /// Peeks at the message, returning `None` if the message had already been taken prior.
-    pub fn message_opt(&self) -> Option<&T> {
+    pub fn message_opt(&self) -> Option<&TRead> {
         self.message.as_ref()
     }
 
     /// Pulls the message from this, panicking if the message had already been taken prior.
-    pub fn take_message(&mut self) -> T {
+    pub fn take_message(&mut self) -> TRead {
         self.take_message_opt().expect("message already taken")
     }
 
     /// Pulls the message from this, returning `None` if the message had already been taken prior.
-    pub fn take_message_opt(&mut self) -> Option<T> {
+    pub fn take_message_opt(&mut self) -> Option<TRead> {
         self.message.take()
     }
 
@@ -56,7 +67,7 @@ impl<W: AsyncWrite + Unpin, T: Serialize + DeserializeOwned + Unpin> ReceivedMes
     ///
     /// 1. `.await` both layers of [AsyncWriteConverse::send] or [AsyncWriteConverse::send_timeout]
     /// 2. They'll receive it as the return value of [AsyncWriteConverse::ask] or [AsyncWriteConverse::ask_timeout].
-    pub async fn reply(self, reply: T) -> Result<(), Error> {
+    pub async fn reply(self, reply: TWrite) -> Result<(), Error> {
         SinkExt::send(
             &mut *self.raw_write.lock().await,
             InternalMessage {
@@ -133,10 +144,32 @@ impl From<async_io_typed::Error> for Error {
     }
 }
 
+/// The read and write halves of a duplex connection, as returned by [new_duplex_connection] and
+/// [new_duplex_connection_with_limit].
+///
+/// `TRead` is the type of messages (and replies) received from the peer, while `TWrite` is the type of
+/// messages (and replies) sent to the peer.
+pub struct DuplexConnection<
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    TRead: Serialize + DeserializeOwned + Unpin,
+    TWrite: Serialize + DeserializeOwned + Unpin,
+> {
+    /// Receives messages from the peer. ***You must drive this in order to receive replies on `write`.***
+    pub read: AsyncReadConverse<R, W, TRead, TWrite>,
+    /// Sends messages to the peer, and receives their replies.
+    pub write: AsyncWriteConverse<W, TWrite, TRead>,
+}
+
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Creates a new duplex connection from the given read and write halves, with the given message size limit.
+///
+/// `TRead` is the type of messages (and replies) received from the peer, while `TWrite` is the type of
+/// messages (and replies) sent to the peer. The peer should use the same types, with `TRead` and `TWrite` swapped.
 pub fn new_duplex_connection_with_limit<
-    T: DeserializeOwned + Serialize + Unpin,
+    TRead: Serialize + DeserializeOwned + Unpin,
+    TWrite: Serialize + DeserializeOwned + Unpin,
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 >(
@@ -144,7 +177,7 @@ pub fn new_duplex_connection_with_limit<
     checksum_enabled: ChecksumEnabled,
     raw_read: R,
     raw_write: W,
-) -> (AsyncReadConverse<R, W, T>, AsyncWriteConverse<W, T>) {
+) -> DuplexConnection<R, W, TRead, TWrite> {
     let write = Arc::new(Mutex::new(AsyncWriteTyped::new_with_limit(
         raw_write,
         size_limit,
@@ -163,18 +196,23 @@ pub fn new_duplex_connection_with_limit<
         reply_data_sender,
         next_id: 0,
     };
-    (read, write)
+    DuplexConnection { read, write }
 }
 
+/// Creates a new duplex connection from the given read and write halves, with a size limit of 1 MiB.
+///
+/// `TRead` is the type of messages (and replies) received from the peer, while `TWrite` is the type of
+/// messages (and replies) sent to the peer. The peer should use the same types, with `TRead` and `TWrite` swapped.
 pub fn new_duplex_connection<
-    T: DeserializeOwned + Serialize + Unpin,
+    TRead: Serialize + DeserializeOwned + Unpin,
+    TWrite: Serialize + DeserializeOwned + Unpin,
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 >(
     checksum_enabled: ChecksumEnabled,
     raw_read: R,
     raw_write: W,
-) -> (AsyncReadConverse<R, W, T>, AsyncWriteConverse<W, T>) {
+) -> DuplexConnection<R, W, TRead, TWrite> {
     new_duplex_connection_with_limit(1024u64.pow(2), checksum_enabled, raw_read, raw_write)
 }
 
@@ -182,16 +220,21 @@ pub fn new_duplex_connection<
 pub struct AsyncReadConverse<
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
-    T: Serialize + DeserializeOwned + Unpin,
+    TRead: Serialize + DeserializeOwned + Unpin,
+    TWrite: Serialize + DeserializeOwned + Unpin,
 > {
-    raw: AsyncReadTyped<R, InternalMessage<T>>,
-    raw_write: Arc<Mutex<AsyncWriteTyped<W, InternalMessage<T>>>>,
-    reply_data_receiver: mpsc::UnboundedReceiver<ReplySender<T>>,
-    pending_reply: Vec<ReplySender<T>>,
+    raw: AsyncReadTyped<R, InternalMessage<TRead>>,
+    raw_write: Arc<Mutex<AsyncWriteTyped<W, InternalMessage<TWrite>>>>,
+    reply_data_receiver: mpsc::UnboundedReceiver<ReplySender<TRead>>,
+    pending_reply: Vec<ReplySender<TRead>>,
 }
 
-impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin, T: Serialize + DeserializeOwned + Unpin>
-    AsyncReadConverse<R, W, T>
+impl<
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin,
+        TRead: Serialize + DeserializeOwned + Unpin,
+        TWrite: Serialize + DeserializeOwned + Unpin,
+    > AsyncReadConverse<R, W, TRead, TWrite>
 {
     pub fn inner(&self) -> &R {
         self.raw.inner()
@@ -210,8 +253,9 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin, T: Serialize + DeserializeOwne
 impl<
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
-        T: Serialize + DeserializeOwned + Unpin + Send + 'static,
-    > AsyncReadConverse<R, W, T>
+        TRead: Serialize + DeserializeOwned + Unpin + Send + 'static,
+        TWrite: Serialize + DeserializeOwned + Unpin + Send + 'static,
+    > AsyncReadConverse<R, W, TRead, TWrite>
 {
     /// Returns a future that will drive the receive mechanism. It's recommended to spawn this onto an `async`
     /// runtime, such as `tokio`. This allows you to receive replies to your messages, while completely
@@ -224,10 +268,14 @@ impl<
     }
 }
 
-impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin, T: Serialize + DeserializeOwned + Unpin> Stream
-    for AsyncReadConverse<R, W, T>
+impl<
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin,
+        TRead: Serialize + DeserializeOwned + Unpin,
+        TWrite: Serialize + DeserializeOwned + Unpin,
+    > Stream for AsyncReadConverse<R, W, TRead, TWrite>
 {
-    type Item = Result<ReceivedMessage<W, T>, Error>;
+    type Item = Result<ReceivedMessage<W, TRead, TWrite>, Error>;
 
     fn poll_next(self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let Self {
@@ -281,13 +329,24 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin, T: Serialize + DeserializeOwne
 ///
 /// ***You must drive the corresponding [AsyncReadConverse] in order to receive replies to your messages.***
 /// You can do this either by driving the `Stream` implementation, or calling [AsyncReadConverse::drive_forever].
-pub struct AsyncWriteConverse<W: AsyncWrite + Unpin, T: Serialize + DeserializeOwned + Unpin> {
-    raw: Arc<Mutex<AsyncWriteTyped<W, InternalMessage<T>>>>,
-    reply_data_sender: mpsc::UnboundedSender<ReplySender<T>>,
+///
+/// `TWrite` is the type of messages sent, `TRead` is the type of replies received.
+pub struct AsyncWriteConverse<
+    W: AsyncWrite + Unpin,
+    TWrite: Serialize + DeserializeOwned + Unpin,
+    TRead: Serialize + DeserializeOwned + Unpin,
+> {
+    raw: Arc<Mutex<AsyncWriteTyped<W, InternalMessage<TWrite>>>>,
+    reply_data_sender: mpsc::UnboundedSender<ReplySender<TRead>>,
     next_id: u64,
 }
 
-impl<W: AsyncWrite + Unpin, T: Serialize + DeserializeOwned + Unpin> AsyncWriteConverse<W, T> {
+impl<
+        W: AsyncWrite + Unpin,
+        TWrite: Serialize + DeserializeOwned + Unpin,
+        TRead: Serialize + DeserializeOwned + Unpin,
+    > AsyncWriteConverse<W, TWrite, TRead>
+{
     pub async fn with_inner<F: FnOnce(&W) -> R, R>(&self, f: F) -> R {
         f(self.raw.lock().await.inner())
     }
@@ -302,14 +361,23 @@ impl<W: AsyncWrite + Unpin, T: Serialize + DeserializeOwned + Unpin> AsyncWriteC
     }
 }
 
-impl<W: AsyncWrite + Unpin, T: Serialize + DeserializeOwned + Unpin> AsyncWriteConverse<W, T> {
+impl<
+        W: AsyncWrite + Unpin,
+        TWrite: Serialize + DeserializeOwned + Unpin,
+        TRead: Serialize + DeserializeOwned + Unpin,
+    > AsyncWriteConverse<W, TWrite, TRead>
+{
     /// Send a message, and wait for a reply, with the default timeout. Shorthand for `.await`ing both layers of `.send(message)`.
-    pub async fn ask(&mut self, message: T) -> Result<T, Error> {
+    pub async fn ask(&mut self, message: TWrite) -> Result<TRead, Error> {
         self.ask_timeout(DEFAULT_TIMEOUT, message).await
     }
 
     /// Send a message, and wait for a reply, up to timeout. Shorthand for `.await`ing both layers of `.send_timeout(message)`.
-    pub async fn ask_timeout(&mut self, timeout: Duration, message: T) -> Result<T, Error> {
+    pub async fn ask_timeout(
+        &mut self,
+        timeout: Duration,
+        message: TWrite,
+    ) -> Result<TRead, Error> {
         match self.send_timeout(timeout, message).await {
             Ok(fut) => fut.await,
             Err(e) => Err(e),
@@ -321,8 +389,8 @@ impl<W: AsyncWrite + Unpin, T: Serialize + DeserializeOwned + Unpin> AsyncWriteC
     /// `.await` the second layer if you care about the reply to your message. Waits up to the default timeout for a reply.
     pub async fn send(
         &mut self,
-        message: T,
-    ) -> Result<impl Future<Output = Result<T, Error>>, Error> {
+        message: TWrite,
+    ) -> Result<impl Future<Output = Result<TRead, Error>>, Error> {
         self.send_timeout(DEFAULT_TIMEOUT, message).await
     }
 
@@ -333,8 +401,8 @@ impl<W: AsyncWrite + Unpin, T: Serialize + DeserializeOwned + Unpin> AsyncWriteC
     pub async fn send_timeout(
         &mut self,
         timeout: Duration,
-        message: T,
-    ) -> Result<impl Future<Output = Result<T, Error>>, Error> {
+        message: TWrite,
+    ) -> Result<impl Future<Output = Result<TRead, Error>>, Error> {
         let (reply_sender, reply_receiver) = oneshot::channel();
         let read_half_dropped = self
             .reply_data_sender

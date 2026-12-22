@@ -1,6 +1,6 @@
 [package]
 name = "async-io-converse"
-version = "3.0.0"
+version = "4.0.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "Can conduct a conversation over any AsyncRead or AsyncWrite type with serde compatible types"
